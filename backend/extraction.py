@@ -106,7 +106,8 @@ async def extract_from_image(image_bytes: bytes, content_type: str) -> dict:
             ],
             response_format={"type": "json_object"},
             temperature=0,
-            max_tokens=1500,
+            max_tokens=900,
+            reasoning_effort="none",
         )
     except Exception as error:
         raise ExtractionError(f"The vision model could not read the image: {error}")
