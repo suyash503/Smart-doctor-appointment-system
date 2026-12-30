@@ -15,7 +15,7 @@ This project implements a true Agentic Loop, where an LLM is granted autonomous 
 * **MCP Server:** A standalone `FastMCP` server over stdio. The chat endpoint is an MCP *client* — it discovers the tools at runtime rather than hardcoding them.
 * **Database:** SQLite with SQLAlchemy ORM.
 * **Data Validation:** Pydantic schemas ensure the LLM cannot hallucinate or inject malformed data into the database.
-* **AI Agent:** Groq API. `openai/gpt-oss-120b` for reasoning and tool calling, `qwen/qwen3.6-27b` for reading uploaded photos.
+* **AI Agent:** Groq API. `openai/gpt-oss-120b` for reasoning and tool calling, `qwen/qwen3.8-27b` for reading uploaded photos.
 * **Voice:** Deepgram for speech-to-text and text-to-speech only. The turn taking, interruption handling and tool loop between them are this project's, not a turnkey voice agent API.
 * **Memory:** Multi-turn conversational memory persisted via session IDs.
 
@@ -26,6 +26,8 @@ backend/
   mcp_server.py     MCP server: the scheduling and record tools, plus a history resource
   mcp_client.py     stdio client the API uses to reach that server
   services.py       booking, records, prescriptions and photo-draft logic
+  clinic.py         the clinic's clock, opening hours and visit slots
+  allergies.py      warns when a medicine clashes with a recorded allergy
   extraction.py     reads medicines and conditions out of an image
   agent.py          the agent loop: Groq, the MCP tools, and a streaming variant
   chat.py           chat endpoint, discovers its tools from the MCP server
@@ -80,6 +82,7 @@ for confirmation before it happens.
 | --- | --- |
 | `list_doctors` | every doctor and their specialty |
 | `list_patient_appointments` | a patient's appointments |
+| `list_free_slots` | times a doctor is still free on a date |
 | `book_appointment` | book a slot, rejecting clashes |
 | `cancel_appointment` | cancel by id |
 | `add_medical_record` | record a condition, allergy, surgery or note |
@@ -113,6 +116,15 @@ To register it with an MCP-compatible client, add this to that client's server c
   }
 }
 ```
+
+## 📅 How booking stays correct
+
+* **One visit per slot.** Checking first and saving after is not enough, because two requests can both pass the check before either one saves. A unique index on doctor and start time, counting only booked visits, makes the database refuse the second one. In the test, eight requests all see the slot as free and exactly one is booked.
+* **Fixed slots.** Visits start every 30 minutes from 9 AM to 5 PM, Monday to Saturday. Because every visit sits on that grid, two visits can only clash by having the same start time, so one rule covers overlaps too.
+* **Clinic time.** The server runs on UTC, which is a day behind India until 5:30 AM. All dates use India time, and the model is given the next 14 dates written out, because models get weekday arithmetic wrong.
+* **Allergies.** A medicine that matches a recorded allergy, or belongs to the same family, is refused until the patient has seen the warning. The family list is short and covers penicillins, sulfa drugs and aspirin-like painkillers. It is a safety net, not a drug database.
+
+Run the tests with `pip install -r requirements-dev.txt` and `pytest` in `backend/`. They need no keys or network.
 
 ## 📋 Medical History & Prescriptions
 
