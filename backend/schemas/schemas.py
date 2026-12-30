@@ -60,6 +60,7 @@ class PrescriptionCreate(BaseModel):
     doctor_id: Optional[int] = None
     started_on: Optional[datetime] = None
     notes: Optional[str] = None
+    allergy_seen: bool = False
 
 
 class PrescriptionResponse(BaseModel):

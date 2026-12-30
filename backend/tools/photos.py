@@ -21,6 +21,7 @@ class DraftMedication(BaseModel):
     dosage: Optional[str] = ""
     frequency: Optional[str] = ""
     notes: Optional[str] = ""
+    allergy_seen: bool = False
 
 
 class DraftRecord(BaseModel):

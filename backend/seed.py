@@ -1,11 +1,14 @@
 from datetime import datetime, timedelta
 
-from database.database import Base, engine, session_scope
+import clinic
+import services
+from database.database import session_scope
+from database.setup import prepare_database
 from database import models
 
 
 def seed_data():
-    Base.metadata.create_all(bind=engine)
+    prepare_database()
 
     with session_scope() as db:
         print("Cleaning out old data...")
@@ -30,19 +33,20 @@ def seed_data():
         db.add(doctor)
         db.commit()
 
+        today = clinic.now().date()
         db.add_all(
             [
                 models.Appointment(
                     patient_id=patient.id,
                     doctor_id=doctor.id,
-                    appointment_time=datetime.now() - timedelta(days=5),
+                    appointment_time=datetime(today.year, today.month, today.day, 10) - timedelta(days=5),
                     symptoms="Mild chest pain",
                     status="completed",
                 ),
                 models.Appointment(
                     patient_id=patient.id,
                     doctor_id=doctor.id,
-                    appointment_time=datetime.now() + timedelta(days=2),
+                    appointment_time=services.next_free_slots(db, doctor.id, today + timedelta(days=2))[0],
                     symptoms="Follow-up checkup",
                     status="booked",
                 ),

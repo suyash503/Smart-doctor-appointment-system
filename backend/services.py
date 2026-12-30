@@ -1,8 +1,11 @@
 import json
-from datetime import datetime
+from datetime import datetime, timedelta
 
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+import allergies
+import clinic
 from database import models
 
 RECORD_CATEGORIES = ("condition", "allergy", "surgery", "note")
@@ -17,10 +20,11 @@ def parse_datetime(value, field="time"):
         return None
 
     if isinstance(value, datetime):
-        return value
+        return clinic.to_clinic_time(value)
 
+    # Models add a Z to clinic times out of habit, so it is dropped. A real offset is converted.
     try:
-        return datetime.fromisoformat(str(value).replace("Z", ""))
+        return clinic.to_clinic_time(datetime.fromisoformat(str(value).replace("Z", "")))
     except ValueError:
         raise BookingError(
             f"Invalid {field} format. Use ISO format such as 2026-05-10T10:00:00."
@@ -32,7 +36,11 @@ def parse_appointment_time(value):
 
 
 def require_patient(db: Session, patient_id: int):
-    patient = db.query(models.User).filter(models.User.id == patient_id).first()
+    patient = (
+        db.query(models.User)
+        .filter(models.User.id == patient_id, models.User.role == "patient")
+        .first()
+    )
     if patient is None:
         raise BookingError(f"No patient found with id {patient_id}.")
 
@@ -80,24 +88,76 @@ def list_patient_appointments(db: Session, patient_id: int):
     )
 
 
+def spoken(when):
+    return f"{when:%A %d %B, %I:%M %p}"
+
+
+def free_slots(db: Session, doctor_id: int, day):
+    """Start times on one date that are still ahead of us and not booked."""
+    require_doctor(db, doctor_id)
+
+    if day > clinic.now().date() + timedelta(days=clinic.DAYS_AHEAD):
+        return []
+
+    booked = {
+        when
+        for (when,) in db.query(models.Appointment.appointment_time).filter(
+            models.Appointment.doctor_id == doctor_id,
+            models.Appointment.status == "booked",
+        )
+    }
+
+    return [slot for slot in clinic.day_slots(day) if slot > clinic.now() and slot not in booked]
+
+
+def next_free_slots(db: Session, doctor_id: int, day, limit=3):
+    found = []
+    day = max(day, clinic.now().date())
+    last = clinic.now().date() + timedelta(days=clinic.DAYS_AHEAD)
+
+    while day <= last and len(found) < limit:
+        found.extend(free_slots(db, doctor_id, day))
+        day += timedelta(days=1)
+
+    return found[:limit]
+
+
+def refuse_slot(db: Session, doctor_id, when, reason):
+    same_day = sorted(free_slots(db, doctor_id, when.date()), key=lambda slot: abs(slot - when))[:3]
+    options = sorted(same_day) or next_free_slots(db, doctor_id, when.date())
+    if options:
+        reason += " Free times near it: " + "; ".join(spoken(slot) for slot in options) + "."
+
+    raise BookingError(reason)
+
+
 def create_appointment(db: Session, patient_id, doctor_id, appointment_time, symptoms):
     when = parse_appointment_time(appointment_time)
+    if when is None:
+        raise BookingError("An appointment needs a date and time.")
+
+    when = when.replace(second=0, microsecond=0)
     require_patient(db, patient_id)
     require_doctor(db, doctor_id)
 
-    clash = (
-        db.query(models.Appointment)
-        .filter(
-            models.Appointment.doctor_id == doctor_id,
-            models.Appointment.appointment_time == when,
-            models.Appointment.status == "booked",
-        )
-        .first()
-    )
-    if clash is not None:
-        raise BookingError(
-            f"Doctor {doctor_id} already has an appointment at {when.isoformat()}."
-        )
+    if when <= clinic.now():
+        refuse_slot(db, doctor_id, when, f"{spoken(when)} is in the past.")
+
+    if when.date() > clinic.now().date() + timedelta(days=clinic.DAYS_AHEAD):
+        raise BookingError(f"Appointments can be booked up to {clinic.DAYS_AHEAD} days ahead.")
+
+    if when not in clinic.day_slots(when.date()):
+        refuse_slot(db, doctor_id, when, f"{spoken(when)} is not a visit time. Hours: {clinic.HOURS_TEXT}.")
+
+    if any(
+        visit.status == "booked" and visit.appointment_time == when
+        for visit in list_patient_appointments(db, patient_id)
+    ):
+        raise BookingError(f"This patient already has an appointment booked for {spoken(when)}.")
+
+    taken = f"Doctor {doctor_id} already has an appointment on {spoken(when)}."
+    if when not in free_slots(db, doctor_id, when.date()):
+        refuse_slot(db, doctor_id, when, taken)
 
     appointment = models.Appointment(
         patient_id=patient_id,
@@ -108,7 +168,11 @@ def create_appointment(db: Session, patient_id, doctor_id, appointment_time, sym
     )
     db.add(appointment)
 
-    return commit(db, appointment)
+    try:
+        return commit(db, appointment)
+    except IntegrityError:
+        # Someone else saved this slot between our check and our save, so the database said no.
+        refuse_slot(db, doctor_id, when, taken)
 
 
 def cancel_appointment(db: Session, appointment_id: int):
@@ -119,6 +183,9 @@ def cancel_appointment(db: Session, appointment_id: int):
     )
     if appointment is None:
         raise BookingError(f"No appointment found with id {appointment_id}.")
+
+    if appointment.status != "booked":
+        raise BookingError(f"That appointment is already {appointment.status}.")
 
     appointment.status = "cancelled"
 
@@ -141,7 +208,7 @@ def add_medical_record(db: Session, patient_id, category, title, details=None, r
         category=category,
         title=title.strip(),
         details=details,
-        recorded_on=parse_datetime(recorded_on, "date") or datetime.now(),
+        recorded_on=parse_datetime(recorded_on, "date") or clinic.now(),
     )
     db.add(record)
 
@@ -174,6 +241,18 @@ def delete_medical_record(db: Session, record_id: int):
     return record
 
 
+def allergy_warning(db: Session, patient_id, medication, extra_allergies=()):
+    titles = [record.title for record in list_medical_records(db, patient_id, "allergy")]
+
+    return allergies.warning(medication, [*titles, *extra_allergies])
+
+
+def refuse_allergy(reason):
+    raise BookingError(
+        f"{reason} Nothing was saved. The patient should check with their doctor or pharmacist first."
+    )
+
+
 def add_prescription(
     db: Session,
     patient_id,
@@ -183,6 +262,7 @@ def add_prescription(
     doctor_id=None,
     started_on=None,
     notes=None,
+    allergy_seen=False,
 ):
     require_patient(db, patient_id)
 
@@ -192,13 +272,17 @@ def add_prescription(
     if not (medication or "").strip():
         raise BookingError("A prescription needs a medication name.")
 
+    clash = None if allergy_seen else allergy_warning(db, patient_id, medication)
+    if clash:
+        refuse_allergy(clash)
+
     prescription = models.Prescription(
         patient_id=patient_id,
         doctor_id=doctor_id,
         medication=medication.strip(),
         dosage=dosage,
         frequency=frequency,
-        started_on=parse_datetime(started_on, "date") or datetime.now(),
+        started_on=parse_datetime(started_on, "date") or clinic.now(),
         status="active",
         notes=notes,
     )
@@ -228,7 +312,7 @@ def stop_prescription(db: Session, prescription_id: int, ended_on=None):
         raise BookingError(f"No prescription found with id {prescription_id}.")
 
     prescription.status = "stopped"
-    prescription.ended_on = parse_datetime(ended_on, "date") or datetime.now()
+    prescription.ended_on = parse_datetime(ended_on, "date") or clinic.now()
 
     return commit(db, prescription)
 
@@ -338,9 +422,12 @@ def mark_duplicates(db: Session, patient_id, medications, records):
         for record in list_medical_records(db, patient_id)
     }
 
+    new_allergies = [item.get("title") for item in records if item.get("category") == "allergy"]
+
     for item in medications:
         name = (item.get("medication") or "").strip().lower()
         item["already_on_file"] = name in existing_medications
+        item["allergy_warning"] = allergy_warning(db, patient_id, item.get("medication"), new_allergies)
 
     for item in records:
         key = ((item.get("category") or "").lower(), (item.get("title") or "").strip().lower())
@@ -421,6 +508,13 @@ def confirm_photo(db: Session, photo_id, medications=None, records=None):
     chosen_medications = draft["medications"] if medications is None else medications
     chosen_records = draft["records"] if records is None else records
 
+    # Checked before anything is saved, so a refusal never leaves half a photo on the record.
+    new_allergies = [item.get("title") for item in chosen_records if item.get("category") == "allergy"]
+    for item in chosen_medications:
+        clash = allergy_warning(db, photo.patient_id, item.get("medication"), new_allergies)
+        if clash and not item.get("allergy_seen"):
+            refuse_allergy(clash)
+
     created = {"medications": [], "records": []}
 
     for item in chosen_records:
@@ -443,6 +537,7 @@ def confirm_photo(db: Session, photo_id, medications=None, records=None):
             None,
             None,
             item.get("notes") or None,
+            allergy_seen=True,
         )
         created["medications"].append(prescription.id)
 

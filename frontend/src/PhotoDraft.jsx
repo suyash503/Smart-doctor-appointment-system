@@ -5,7 +5,7 @@ import { AlertIcon, CheckIcon, FileTextIcon, ImageIcon, PillIcon } from './icons
 const CATEGORIES = ['condition', 'allergy', 'surgery', 'note']
 
 function withSelection(items) {
-  return items.map((item) => ({ ...item, include: !item.already_on_file }))
+  return items.map((item) => ({ ...item, include: !item.already_on_file && !item.allergy_warning }))
 }
 
 function Field({ label, children }) {
@@ -38,10 +38,20 @@ function PhotoDraft({ draft, busy, onConfirm, onDiscard }) {
   const handleConfirm = () => {
     onConfirm(
       draft.id,
-      strip(chosenMedications, ['medication', 'dosage', 'frequency', 'notes']),
+      strip(chosenMedications, ['medication', 'dosage', 'frequency', 'notes']).map((row, index) => ({
+        ...row,
+        // Ticking a medicine under its allergy notice counts as having seen it, unless it was renamed.
+        allergy_seen: stillWarned(chosenMedications[index]),
+      })),
       strip(chosenRecords, ['category', 'title', 'details']),
     )
   }
+
+  const stillWarned = (row) =>
+    Boolean(row.allergy_warning) &&
+    (draft.medications || []).some(
+      (item) => item.allergy_warning === row.allergy_warning && item.medication === row.medication,
+    )
 
   const nothingFound = !draft.error && medications.length === 0 && records.length === 0
 
@@ -127,6 +137,12 @@ function PhotoDraft({ draft, busy, onConfirm, onDiscard }) {
                     </Field>
                   </div>
                   {row.already_on_file && <span className="tag">On file</span>}
+                  {row.allergy_warning && (
+                    <p className="notice danger entry-notice">
+                      <AlertIcon />
+                      {row.allergy_warning} Check with your doctor or pharmacist before you add it.
+                    </p>
+                  )}
                 </div>
               ))}
             </div>

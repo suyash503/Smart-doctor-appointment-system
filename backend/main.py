@@ -7,14 +7,14 @@ from fastapi.middleware.cors import CORSMiddleware
 import chat
 import voice
 from core.config import ALLOWED_ORIGINS
-from database.database import Base, engine
+from database.setup import prepare_database
 from mcp_client import toolbox
 from tools import booking, photos, querying, records
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-Base.metadata.create_all(bind=engine)
+prepare_database()
 
 
 @asynccontextmanager

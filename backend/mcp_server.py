@@ -1,11 +1,14 @@
 import json
+from datetime import date
 
 from mcp.server.fastmcp import Context, FastMCP
 
+import clinic
 import services
-from database.database import Base, engine, session_scope
+from database.database import session_scope
+from database.setup import prepare_database
 
-Base.metadata.create_all(bind=engine)
+prepare_database()
 
 mcp = FastMCP("smart-doctor-scheduler")
 
@@ -57,6 +60,29 @@ async def list_patient_appointments(patient_id: int, ctx: Context) -> str:
         return f"Patient {patient_id} has no appointments."
 
     return as_json(payload)
+
+
+@mcp.tool()
+async def list_free_slots(doctor_id: int, day: str, ctx: Context) -> str:
+    """List the times a doctor is still free on one ISO date, or the next free times after it."""
+    with session_scope() as db:
+        try:
+            wanted = date.fromisoformat(day[:10])
+            slots = services.free_slots(db, doctor_id, wanted)
+            later = [] if slots else services.next_free_slots(db, doctor_id, wanted)
+        except ValueError:
+            return "Invalid date. Use ISO format such as 2026-05-10."
+        except services.BookingError as error:
+            await ctx.warning(str(error))
+            return str(error)
+
+    if slots:
+        return f"Free on {wanted:%A} {wanted}: " + ", ".join(f"{slot:%H:%M}" for slot in slots)
+
+    return (
+        f"Nothing is free on {wanted:%A} {wanted}. Clinic hours: {clinic.HOURS_TEXT}. Next free: "
+        + "; ".join(services.spoken(slot) for slot in later)
+    )
 
 
 @mcp.tool()
@@ -178,12 +204,16 @@ async def add_prescription(
     doctor_id: int = 0,
     started_on: str = "",
     notes: str = "",
+    allergy_seen: bool = False,
 ) -> str:
     """Record a medication a patient is taking.
 
     Dosage is the amount per dose such as 500mg, and frequency is how often they
     take it such as twice a day. Pass doctor_id when the patient knows which
     doctor prescribed it, and started_on as an ISO date if they remember it.
+
+    A medicine that clashes with a recorded allergy is refused. Set allergy_seen only after
+    the patient has been told about that allergy and still says they take the medicine.
     """
     with session_scope() as db:
         try:
@@ -196,6 +226,7 @@ async def add_prescription(
                 doctor_id or None,
                 started_on or None,
                 notes or None,
+                allergy_seen,
             )
         except services.BookingError as error:
             await ctx.warning(str(error))

@@ -54,6 +54,7 @@ def add_prescription(prescription: schemas.PrescriptionCreate, db: Session = Dep
             prescription.doctor_id,
             prescription.started_on,
             prescription.notes,
+            prescription.allergy_seen,
         )
     except services.BookingError as error:
         raise HTTPException(status_code=400, detail=str(error))

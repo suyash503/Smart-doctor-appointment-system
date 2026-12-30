@@ -1,18 +1,17 @@
 import logging
-from datetime import timedelta
-
 from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
 from google_auth_oauthlib.flow import InstalledAppFlow
 from googleapiclient.discovery import build
 
+import clinic
 from core.config import CALENDAR_TIMEZONE, CREDENTIALS_FILE, TOKEN_FILE
 
 logger = logging.getLogger(__name__)
 
 SCOPES = ["https://www.googleapis.com/auth/calendar.events"]
 
-APPOINTMENT_LENGTH = timedelta(hours=1)
+APPOINTMENT_LENGTH = clinic.VISIT
 
 
 def get_calendar_service(allow_prompt=True):

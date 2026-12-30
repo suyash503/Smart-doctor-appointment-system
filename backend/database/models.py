@@ -1,7 +1,7 @@
-from sqlalchemy import Column, Integer, String, DateTime, ForeignKey, Text
+from sqlalchemy import Column, DateTime, ForeignKey, Index, Integer, String, Text, text
 from sqlalchemy.orm import relationship
 from .database import Base
-from datetime import datetime
+from clinic import now
 
 class User(Base):
     """this handles both Patients and Doctors for unified login or roles."""
@@ -32,6 +32,18 @@ class Appointment(Base):
     symptoms = Column(Text)
     status = Column(String, default="booked")
 
+# The database itself refuses a second booked visit in a slot. A check in code cannot do that,
+# because two requests can both pass the check before either one saves. Cancelled visits are
+# left out so the slot can be booked again.
+one_booking_per_slot = Index(
+    "one_booking_per_slot",
+    Appointment.doctor_id,
+    Appointment.appointment_time,
+    unique=True,
+    sqlite_where=text("status = 'booked'"),
+    postgresql_where=text("status = 'booked'"),
+)
+
 class MedicalRecord(Base):
     """Something a patient records about their own health."""
     __tablename__ = "medical_records"
@@ -41,7 +53,7 @@ class MedicalRecord(Base):
     category = Column(String, index=True)
     title = Column(String)
     details = Column(Text)
-    recorded_on = Column(DateTime, default=datetime.now)
+    recorded_on = Column(DateTime, default=now)
 
     patient = relationship("User")
 
@@ -55,7 +67,7 @@ class Prescription(Base):
     medication = Column(String)
     dosage = Column(String)
     frequency = Column(String)
-    started_on = Column(DateTime, default=datetime.now)
+    started_on = Column(DateTime, default=now)
     ended_on = Column(DateTime, nullable=True)
     status = Column(String, default="active")
     notes = Column(Text, nullable=True)
@@ -72,7 +84,7 @@ class PhotoUpload(Base):
     filename = Column(String)
     content_type = Column(String)
     stored_path = Column(String)
-    uploaded_at = Column(DateTime, default=datetime.now)
+    uploaded_at = Column(DateTime, default=now)
     status = Column(String, default="pending", index=True)
     summary = Column(Text, nullable=True)
     extracted = Column(Text, nullable=True)
@@ -88,4 +100,4 @@ class ChatMessage(Base):
     session_id = Column(String, index=True)
     role = Column(String)
     content = Column(Text)
-    timestamp = Column(DateTime, default=datetime.now)
+    timestamp = Column(DateTime, default=now)
